@@ -1,64 +1,38 @@
-#!/bin/bash
-# 安装指定版本的 Go 语言环境脚本
-# 支持通过第一个参数传入版本号，默认安装最新稳定版（1.21.1）
-# 会备份已有的 /usr/local/go 目录到 /usr/local/go.bak.TIMESTAMP
+#!/usr/bin/env bash
+set -euo pipefail
 
-set -e
-
-# 默认 Go 版本
-DEFAULT_GO_VERSION="1.21.1"
-GO_VERSION="${1:-$DEFAULT_GO_VERSION}"
-
-# 下载相关变量
-GO_TARFILE="go${GO_VERSION}.linux-amd64.tar.gz"
-DOWNLOAD_URL="https://golang.org/dl/${GO_TARFILE}"
-INSTALL_DIR="/usr/local"
-
-echo "准备安装 Go 版本：${GO_VERSION}"
-
-# 下载目录临时路径
-TMP_DIR="/tmp"
-TMP_TAR_PATH="${TMP_DIR}/${GO_TARFILE}"
-
-# 备份已有安装
-if [ -d "${INSTALL_DIR}/go" ]; then
-    TIMESTAMP=$(date +%Y%m%d%H%M%S)
-    BACKUP_DIR="${INSTALL_DIR}/go.bak.${TIMESTAMP}"
-    echo "检测到已有 Go 版本，备份到 ${BACKUP_DIR} ..."
-    mv "${INSTALL_DIR}/go" "${BACKUP_DIR}"
+# 默认沿用系统级安装，可用 --user 安装到个人目录。
+prefix=/usr/local
+version=1.21.1
+if [[ ${1:-} == --user ]]; then
+    prefix="$HOME/.local"
+    version=1.25.5
+    shift
+fi
+version=${1:-$version}
+if [[ $# -gt 1 || ! $version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?((rc|beta)[0-9]+)?$ ]]; then
+    echo "用法：$0 [--user] [Go 版本号]" >&2
+    exit 2
 fi
 
-# 下载 Go 安装包（如果不存在）
-if [ -f "${TMP_TAR_PATH}" ]; then
-    echo "安装包已存在，跳过下载：${TMP_TAR_PATH}"
+mkdir -p "$prefix"
+work_dir=$(mktemp -d "$prefix/.go-install.XXXXXXXX")
+trap 'rm -rf -- "$work_dir"' EXIT
+curl -fL --retry 3 -o "$work_dir/go.tar.gz" "https://go.dev/dl/go${version}.linux-amd64.tar.gz"
+tar -xzf "$work_dir/go.tar.gz" -C "$work_dir"
+"$work_dir/go/bin/go" version
+if [[ -e "$prefix/go" ]]; then
+    backup=$(mktemp -d "$prefix/go.bak.XXXXXXXX")
+    mv "$prefix/go" "$backup/go"
+    echo "上一版 Go 已备份到 $backup/go"
+fi
+mv "$work_dir/go" "$prefix/go"
+
+if [[ $prefix == /usr/local ]]; then
+    echo 'export PATH=$PATH:/usr/local/go/bin' > /etc/profile.d/go.sh
 else
-    echo "开始下载 Go 安装包：${DOWNLOAD_URL} ..."
-    curl -L --retry 3 --retry-delay 2 -o "${TMP_TAR_PATH}" "${DOWNLOAD_URL}"
+    mkdir -p "$prefix/bin"
+    ln -sfn "$prefix/go/bin/go" "$prefix/bin/go"
+    ln -sfn "$prefix/go/bin/gofmt" "$prefix/bin/gofmt"
+    "$prefix/go/bin/go" env -w GOPROXY=https://goproxy.cn,direct
 fi
-
-# 解压到安装目录
-echo "解压安装包到 ${INSTALL_DIR} ..."
-tar -C "${INSTALL_DIR}" -xzf "${TMP_TAR_PATH}"
-
-# 配置环境变量脚本路径
-GO_PROFILE="/etc/profile.d/go.sh"
-
-# 写入环境变量配置（覆盖之前配置）
-echo "写入环境变量配置到 ${GO_PROFILE} ..."
-tee "${GO_PROFILE}" > /dev/null << EOF
-# Go 语言环境变量
-export PATH=\$PATH:/usr/local/go/bin
-EOF
-
-echo "安装完成。请执行以下命令使环境变量生效："
-echo "  source ${GO_PROFILE}"
-echo "或重新打开终端。"
-
-# 验证安装
-if command -v go &> /dev/null; then
-    echo "Go 安装成功，版本信息："
-    go version
-else
-    echo "安装完成，但未检测到 go 命令，请确认环境变量已生效。"
-fi
-
